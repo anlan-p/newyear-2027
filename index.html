@@ -831,9 +831,12 @@ const CONFIG = {
     minOpenFingers: 3,       // 至少几根手指伸直算“张开”
     minSpread: 0.74,         // 指尖张开度阈值
     mediapipeVersion: '0.4.1675469240',
+    // 国内优先走 npmmirror（与 npm 同版本、支持 CORS），再回退 jsDelivr 镜像
     cdnBases: [
-      'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/',
-      'https://fastly.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/'
+      'https://registry.npmmirror.com/@mediapipe/hands/0.4.1675469240/files/',
+      'https://fastly.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/',
+      'https://testingcf.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/',
+      'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/'
     ]
   },
 
@@ -2416,7 +2419,7 @@ const CONFIG = {
      ============================================================ */
   const Gesture = (() => {
     const video = EL.camVideo, hud = EL.handHud, hudCanvas = EL.hudCanvas, hudCtx = hudCanvas.getContext('2d');
-    let hands = null, stream = null, active = false, starting = false, busy = false;
+    let hands = null, stream = null, active = false, starting = false, busy = false, activeBase = '';
     let lastSent = 0, sendErrors = 0, missingSince = 0, lastHandAt = 0, waveLabelUntil = 0;
     let lastBase = 'none', waveCoolUntil = 0, hist = [];
     let cb = {};
@@ -2583,19 +2586,23 @@ const CONFIG = {
           audio: false,
           video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 24, max: 30 } }
         });
-        const scriptsP = window.Hands ? Promise.resolve() : loadScriptFirst(
+        const scriptsP = window.Hands ? Promise.resolve(activeBase ? activeBase + 'hands.js' : '') : loadScriptFirst(
           CONFIG.camera.cdnBases.map(b => b + 'hands.js'), 16000
         );
         const got = await Promise.all([streamP, scriptsP]);
         if (!window.Hands) throw new Error('hands unavailable');
+        // 关键：wasm / 模型必须和实际加载成功的 hands.js 走同一个源
+        if (!activeBase) {
+          const okUrl = got[1] || '';
+          activeBase = okUrl ? okUrl.replace(/hands\.js$/, '') : CONFIG.camera.cdnBases[0];
+        }
         stream = got[0];
         video.srcObject = stream;
         video.muted = true; video.playsInline = true;
         try { await video.play(); } catch (e) {}
         if (!hands) {
-          // 资源路径固定用首个 CDN，保证 wasm / tflite 与 hands.js 同版本
-          const base = CONFIG.camera.cdnBases[0];
-          hands = new window.Hands({ locateFile: f => base + f });
+          // 用实际加载成功的 CDN 作为资源基址，避免“脚本通了、模型却走另一个源卡住”
+          hands = new window.Hands({ locateFile: f => activeBase + f });
           hands.setOptions({
             maxNumHands: 1, modelComplexity: 0, selfieMode: true,
             minDetectionConfidence: 0.62, minTrackingConfidence: 0.55
